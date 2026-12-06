@@ -1,0 +1,238 @@
+---
+title: "Actividad 2: PCA de indicadores municipales"
+subtitle: "Ejercicio aplicado - Grupo 3"
+author:
+  - name: "Aracelly Marin Quintero<br>Luisa Fernanda Acosta Mesa<br>Yenifer Echeverry Rubio<br>Gustavo Andres Gonzalez"
+    affiliation: "Escuela Superior de Administración Pública - ESAP"
+    affiliation-url: "https://www.esap.edu.co/"
+date: today
+lang: es
+format:
+  html:
+    code-fold: true
+    embed-resources: true
+    toc: true
+---
+
+## 1. Paquetes y datos
+
+La base `datos_municipios` es simulada (100 municipios, 7 indicadores) y tiene fines pedagógicos. No corresponde a indicadores oficiales.
+
+```{r}
+#| warning: false
+#| message: false
+library(tidyverse)
+library(factoextra)
+library(corrplot)
+library(ggrepel)
+
+set.seed(2026)
+n <- 100
+condicion <- rnorm(n)
+
+datos_municipios <- tibble(
+  municipio = paste("Municipio", sprintf("%03d", 1:n)),
+  pobreza = 28 - 8 * condicion + rnorm(n, 0, 4),
+  cobertura_educativa = 78 + 6 * condicion + rnorm(n, 0, 4),
+  cobertura_acueducto = 70 + 10 * condicion + rnorm(n, 0, 6),
+  cobertura_alcantarillado = 62 + 11 * condicion + rnorm(n, 0, 7),
+  acceso_salud = 76 + 5 * condicion + rnorm(n, 0, 4),
+  desempleo = 12 - 2.5 * condicion + rnorm(n, 0, 1.8),
+  inversion_social = 650 + 100 * condicion + rnorm(n, 0, 80)
+) %>%
+  mutate(
+    across(c(pobreza, cobertura_educativa, cobertura_acueducto,
+             cobertura_alcantarillado, acceso_salud, desempleo),
+           ~ pmin(pmax(.x, 0), 100)),
+    inversion_social = pmax(inversion_social, 50)
+  )
+
+head(datos_municipios)
+```
+
+## 2. Selección de indicadores
+
+Se usan los siete indicadores. Se excluye el identificador `municipio`.
+
+```{r}
+indicadores <- datos_municipios %>% select(-municipio)
+colSums(is.na(indicadores))
+```
+
+## 3. Matriz de correlaciones
+
+```{r}
+#| fig-width: 8
+#| fig-height: 7
+R <- cor(indicadores)
+round(R, 2)
+
+corrplot(R, method = "color", type = "upper",
+         addCoef.col = "black", tl.col = "black", tl.srt = 45)
+```
+
+```{r}
+# Pares con correlación alta (|r| >= 0.75)
+alta <- which(abs(R) >= 0.75 & upper.tri(R), arr.ind = TRUE)
+data.frame(
+  variable_1 = rownames(R)[alta[, 1]],
+  variable_2 = colnames(R)[alta[, 2]],
+  r = round(R[alta], 3)
+) %>% arrange(desc(abs(r)))
+```
+
+**Lectura:** todas las correlaciones son altas (|r| entre 0,61 y 0,78). Los pares más fuertes son pobreza–acueducto (−0,78), pobreza–educación (−0,77) y pobreza–desempleo (+0,76). Pobreza y desempleo se mueven en sentido opuesto a las coberturas y a la inversión social, lo que sugiere una estructura casi unidimensional.
+
+## 4. Ajuste del PCA
+
+```{r}
+pca <- prcomp(indicadores, center = TRUE, scale. = TRUE)
+summary(pca)
+```
+
+## 5. Valores propios y varianza explicada
+
+```{r}
+vp <- pca$sdev^2
+
+tabla <- tibble(
+  Componente = paste0("PC", seq_along(vp)),
+  Valor_propio = round(vp, 3),
+  Varianza_pct = round(100 * vp / sum(vp), 2),
+  Varianza_acum = round(100 * cumsum(vp) / sum(vp), 2)
+)
+tabla
+```
+
+## 6. Gráfico de sedimentación
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4.5
+fviz_eig(pca, addlabels = TRUE, ylim = c(0, 100)) +
+  labs(title = "Gráfico de sedimentación del PCA",
+       x = "Componentes principales",
+       y = "Porcentaje de varianza explicada") +
+  theme_minimal()
+```
+
+## 7. Número de componentes a conservar
+
+```{r}
+cat("Componentes con valor propio > 1 (Kaiser):", sum(vp > 1), "\n")
+cat("Varianza acumulada con 1 componente:", round(100 * vp[1] / sum(vp), 1), "%\n")
+cat("Varianza acumulada con 2 componentes:", round(100 * sum(vp[1:2]) / sum(vp), 1), "%\n")
+```
+
+**Decisión:** se conserva 1 componente, o 2 si se quiere un plano para visualizar.
+
+- **Kaiser:** solo PC1 tiene valor propio mayor que 1.
+- **Sedimentación:** el codo está en PC2.
+- **Varianza:** PC1 explica 74,1 %, cerca del rango de 70–85 % que menciona el módulo.
+- **Plano de dos dimensiones:** con PC2 se llega a 80,6 %, pero PC2 aporta poco (6,5 %).
+
+## 8. Interpretación de las cargas
+
+```{r}
+round(pca$rotation[, 1:2], 3)
+```
+
+```{r}
+# Correlación entre cada variable y cada componente
+cargas_estruct <- sweep(pca$rotation, 2, pca$sdev, "*")
+round(cargas_estruct[, 1:2], 3)
+```
+
+```{r}
+# Contribución (%) de cada variable
+round(100 * pca$rotation[, 1:2]^2, 1)
+```
+
+```{r}
+#| fig-width: 7
+#| fig-height: 5.5
+fviz_pca_var(pca, col.var = "contrib",
+             gradient.cols = c("#2E86AB", "#F6C85F", "#D1495B"),
+             repel = TRUE) +
+  labs(title = "Círculo de correlaciones", color = "Contribución") +
+  theme_minimal()
+```
+
+**PC1 (desarrollo general):** tiene cargas de magnitud casi igual (0,36–0,39).
+
+- Pobreza (+0,39) y desempleo (+0,39) tienen signo opuesto a educación, acueducto, alcantarillado, salud e inversión social (−0,36 a −0,38).
+- El signo global es arbitrario. En esta solución, PC1 alto significa peor condición: más pobreza y desempleo, menos servicios.
+- Las correlaciones variable–componente están entre 0,82 y 0,90 en valor absoluto.
+
+**PC2 (diferencias secundarias):** contrasta alcantarillado (+0,585) e inversión social (+0,582) con acceso a salud (−0,444). Explica solo 6,5 % de la varianza, por lo que no se recomienda para construir un indicador.
+
+## 9. Municipios con puntuaciones extremas
+
+```{r}
+puntuaciones <- bind_cols(
+  datos_municipios %>% select(municipio),
+  as.data.frame(pca$x[, 1:2])
+)
+
+# Mayor PC1 (más rezago)
+puntuaciones %>% arrange(desc(PC1)) %>% head(8)
+```
+
+```{r}
+# Menor PC1 (mejores condiciones)
+puntuaciones %>% arrange(PC1) %>% head(8)
+```
+
+```{r}
+# Más atípicos en PC2
+puntuaciones %>% arrange(desc(abs(PC2))) %>% head(5)
+```
+
+```{r}
+# Perfil original de los extremos frente al promedio general
+ext_alto <- puntuaciones %>% arrange(desc(PC1)) %>% head(5) %>% pull(municipio)
+ext_bajo <- puntuaciones %>% arrange(PC1) %>% head(5) %>% pull(municipio)
+
+perfil <- bind_rows(
+  datos_municipios %>% filter(municipio %in% ext_alto) %>%
+    summarise(across(-municipio, mean)) %>% mutate(grupo = "PC1 alto (5)"),
+  datos_municipios %>% filter(municipio %in% ext_bajo) %>%
+    summarise(across(-municipio, mean)) %>% mutate(grupo = "PC1 bajo (5)"),
+  datos_municipios %>%
+    summarise(across(-municipio, mean)) %>% mutate(grupo = "Promedio (100)")
+) %>% relocate(grupo)
+
+perfil %>% mutate(across(where(is.numeric), ~ round(.x, 1)))
+```
+
+```{r}
+#| fig-width: 7
+#| fig-height: 5
+puntuaciones <- puntuaciones %>%
+  mutate(extremo = abs(PC1 - mean(PC1)) / sd(PC1) > 2)
+
+etiquetas <- bind_rows(
+  puntuaciones %>% arrange(desc(PC1)) %>% head(5),
+  puntuaciones %>% arrange(PC1) %>% head(5)
+)
+
+ggplot(puntuaciones, aes(PC1, PC2)) +
+  geom_point(aes(color = extremo), alpha = 0.75, size = 2) +
+  geom_text_repel(data = etiquetas,
+                  aes(label = sub("Municipio ", "M", municipio)),
+                  size = 3, max.overlaps = 20) +
+  scale_color_manual(values = c("grey50", "#D1495B"), guide = "none") +
+  labs(title = "Municipios en los dos primeros componentes",
+       x = "PC1 (74,1 %)", y = "PC2 (6,5 %)") +
+  theme_minimal()
+```
+
+Los cinco municipios con mayor PC1 son 006, 015, 091, 067 y 095. En promedio tienen pobreza de 45,2 %, desempleo de 17,6 %, acueducto de 41,9 % e inversión de 397 mil pesos por habitante. Los cinco con menor PC1 son 077, 030, 090, 026 y 092, con pobreza de 11,4 %, desempleo de 6,9 %, acueducto de 94,9 % e inversión de 786 mil pesos.
+
+## 10. Conclusiones para la planeación territorial
+
+1. Los indicadores municipales no son independientes. El rezago se acumula en los mismos territorios: donde hay más pobreza y desempleo también hay menos servicios, menos cobertura educativa y menos inversión por habitante. Esto justifica una política integral por territorio y no intervenciones sectoriales aisladas.
+2. PC1 sirve para priorizar. Los municipios 006, 015, 091, 067 y 095 encabezan el orden de rezago y son candidatos a atención prioritaria. Les siguen el 084, el 083 y el 065.
+3. Los municipios con PC1 muy bajo (077, 030, 090) pueden servir de referencia para identificar prácticas que funcionan.
+4. PC2 sirve como diagnóstico complementario, para detectar desajustes entre inversión, alcantarillado y salud.
+5. Limitaciones: los datos son simulados. Las ponderaciones de PC1 salen de la estructura estadística y no de prioridades de política pública. El componente debe usarse como apoyo a la decisión y no como único criterio para asignar recursos.
